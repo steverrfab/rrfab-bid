@@ -40,6 +40,7 @@ router.get('/', (req, res) => {
   const users = db.prepare(`
     SELECT
       u.id, u.email, u.name, u.role, u.active, u.created_at, u.tracker_role, u.crm_role, u.qb_role, u.page_access,
+      (u.password_hash IS NOT NULL) as has_password,
       (SELECT used_at  FROM invites WHERE user_id = u.id ORDER BY created_at DESC LIMIT 1) as invite_used_at,
       (SELECT expires_at FROM invites WHERE user_id = u.id AND used_at IS NULL
          AND expires_at > datetime('now') ORDER BY created_at DESC LIMIT 1) as pending_invite_expires
@@ -232,6 +233,35 @@ router.post('/:id/reset-password', async (req, res) => {
   } catch (err) {
     console.error('[users] reset-password failed:', err);
     res.status(500).json({ error: err.message || 'Reset failed.' });
+  }
+});
+
+// POST /api/users/:id/resend-invite  — send a fresh invite link to someone
+// who has not set a password yet (invite never accepted, or it expired).
+// Only the invite tokens change: role, name, page access and the account
+// itself are left exactly as they are. Older links stop working.
+router.post('/:id/resend-invite', async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const user = db.prepare('SELECT id, email, name, role, password_hash FROM users WHERE id = ?').get(id);
+    if (!user) return res.status(404).json({ error: 'User not found.' });
+    if (!outranks(req.user, user)) {
+      return res.status(403).json({ error: 'Only the superadmin can resend an invite to an admin or superadmin account.' });
+    }
+    if (user.password_hash) {
+      return res.status(409).json({ error: 'This person already set a password. Use Reset Password instead.' });
+    }
+    db.prepare("UPDATE invites SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL").run(user.id);
+    const token = generateToken();
+    const expires = new Date(Date.now() + 48 * 60 * 60 * 1000).toISOString();
+    db.prepare('INSERT INTO invites (user_id, token, expires_at) VALUES (?, ?, ?)').run(user.id, token, expires);
+    const inviteUrl = `${FRONTEND_URL()}/#/invite/${token}`;
+    const emailResult = await sendInvite(user.email, user.name || user.email, inviteUrl);
+    console.log(`[users] invite re-sent to ${user.email} — ${inviteUrl}`);
+    res.json({ ok: true, inviteUrl, emailResult });
+  } catch (err) {
+    console.error('[users] resend-invite failed:', err);
+    res.status(500).json({ error: err.message || 'Resend failed.' });
   }
 });
 
