@@ -206,6 +206,11 @@ router.put('/:id', (req, res) => {
 
   params.push(id);
   db.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  // Deactivating someone also kills any invite link they have not used yet, so a
+  // person who never finished signing up cannot accept an old invite and come back in.
+  if (active !== undefined && !active) {
+    db.prepare("UPDATE invites SET expires_at = datetime('now', '-1 second') WHERE user_id = ? AND used_at IS NULL").run(id);
+  }
   res.json({ ok: true });
 });
 

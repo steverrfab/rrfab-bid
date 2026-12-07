@@ -341,6 +341,16 @@ async function run() {
   t('deactivated user is locked out at once', r.status === 401, r.status);
   r = await call('adm', 'GET', '/api/estimates');
   t('everywhere', r.status === 401, r.status);
+  // A pending invitee who is deactivated cannot use their old invite link.
+  const db2 = new (require('better-sqlite3'))(pathx.join(DATA_DIR, 'rrbid.db'));
+  db2.exec("INSERT INTO users (id, email, name, role, active) VALUES (25,'inv@x.test','Inv','estimator',0)");
+  db2.exec("INSERT INTO invites (user_id, token, expires_at) VALUES (25,'tok-inv-25',datetime('now','+2 days'))");
+  r = await call('boss', 'PUT', '/api/users/25', { active: false });
+  t('superadmin deactivates a pending invitee', r.status === 200, r);
+  r = await fetch(B + '/api/auth/invite/tok-inv-25/accept', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: 'Inv', password: 'password123' }) });
+  t('their old invite link no longer works', r.status === 404, r.status);
+  t('and they stay inactive', db2.prepare('SELECT active FROM users WHERE id = 25').get().active === 0);
+  db2.close();
   r = await call('boss', 'PUT', '/api/users/21', { active: false });
   t('nobody can deactivate themselves', r.status === 400, r);
   await call('boss', 'PUT', '/api/users/22', { active: 1 });
